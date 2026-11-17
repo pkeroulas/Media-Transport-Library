@@ -19,6 +19,8 @@
 
 #include "mtl_common.h"
 
+#define MTL_ST20P_INTERLACED_MIN_FB_CNT 6
+
 typedef struct mtlSt20pMuxerContext {
   const AVClass* class; /**< Class for private options. */
 
@@ -161,8 +163,14 @@ static int mtl_st20p_write_header(AVFormatContext* ctx) {
   ops_tx.name = "st20p_ffmpge";
   ops_tx.priv = s;  // Handle of priv_data registered to lib
   ops_tx.device = ST_PLUGIN_DEVICE_AUTO;
-  dbg(ctx, "%s, fb_cnt: %d\n", __func__, s->fb_cnt);
-  ops_tx.framebuff_cnt = s->fb_cnt;
+  int framebuff_cnt = s->fb_cnt;
+  if (ops_tx.interlaced && (framebuff_cnt < MTL_ST20P_INTERLACED_MIN_FB_CNT)) {
+    warn(ctx, "%s(%d), interlaced fb_cnt %d too low, bump to %d\n", __func__, s->idx,
+         framebuff_cnt, MTL_ST20P_INTERLACED_MIN_FB_CNT);
+    framebuff_cnt = MTL_ST20P_INTERLACED_MIN_FB_CNT;
+  }
+  dbg(ctx, "%s, fb_cnt: %d\n", __func__, framebuff_cnt);
+  ops_tx.framebuff_cnt = framebuff_cnt;
 
   // get mtl dev
   s->dev_handle = mtl_dev_get(ctx, &s->devArgs, &s->idx);
