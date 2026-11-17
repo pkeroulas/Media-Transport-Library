@@ -22,6 +22,8 @@
 #include <mtl_gpu_direct/gpu.h>
 #endif /* MTL_GPU_DIRECT_ENABLED */
 
+#define MTL_ST20P_INTERLACED_MIN_FB_CNT 6
+
 typedef struct MtlSt20pDemuxerContext {
   const AVClass* class; /**< Class for private options. */
 
@@ -211,8 +213,14 @@ static int mtl_st20p_read_header(AVFormatContext* ctx) {
   ops_rx.name = "st20p_rx_ffmpeg";
   ops_rx.priv = s;  // Handle of priv_data registered to lib
   ops_rx.device = ST_PLUGIN_DEVICE_AUTO;
-  dbg(ctx, "%s, fb_cnt: %d\n", __func__, s->fb_cnt);
-  ops_rx.framebuff_cnt = s->fb_cnt;
+  int framebuff_cnt = s->fb_cnt;
+  if (ops_rx.interlaced && (framebuff_cnt < MTL_ST20P_INTERLACED_MIN_FB_CNT)) {
+    warn(ctx, "%s(%d), interlaced fb_cnt %d too low, bump to %d\n", __func__, s->idx,
+         framebuff_cnt, MTL_ST20P_INTERLACED_MIN_FB_CNT);
+    framebuff_cnt = MTL_ST20P_INTERLACED_MIN_FB_CNT;
+  }
+  dbg(ctx, "%s, fb_cnt: %d\n", __func__, framebuff_cnt);
+  ops_rx.framebuff_cnt = framebuff_cnt;
 
 #ifdef MTL_GPU_DIRECT_ENABLED
   if (s->gpu_direct_enabled) {
@@ -266,9 +274,10 @@ static int mtl_st20p_read_header(AVFormatContext* ctx) {
   return 0;
 }
 
-static struct st_frame* mtl_st20p_rx_next_frame(AVFormatContext* ctx,
-                                                MtlSt20pDemuxerContext* s) {
+static int mtl_st20p_rx_next_frame(AVFormatContext* ctx, MtlSt20pDemuxerContext* s,
+                                   struct st_frame** frame_out) {
   struct st_frame* frame = NULL;
+  *frame_out = NULL;
 
   if (0 == s->frame_counter) {
     /*
@@ -285,16 +294,33 @@ static struct st_frame* mtl_st20p_rx_next_frame(AVFormatContext* ctx,
 
   if (!frame) {
     info(ctx, "%s(%d), st20p_rx_get_frame timeout\n", __func__, s->idx);
-    return NULL;
+    return AVERROR(EAGAIN);
   }
   dbg(ctx, "%s(%d), st20p_rx_get_frame: %p\n", __func__, s->idx, frame);
   if (frame->data_size != s->field_size) {
     err(ctx, "%s(%d), unexpected frame size received: %" PRId64 " (%d expected)\n",
         __func__, s->idx, frame->data_size, s->field_size);
     st20p_rx_put_frame(s->rx_handle, frame);
-    return NULL;
+    return AVERROR(EAGAIN);
   }
-  return frame;
+  *frame_out = frame;
+  return 0;
+}
+
+static int mtl_st20p_rx_wait_field(AVFormatContext* ctx, MtlSt20pDemuxerContext* s,
+                                   bool second_field, struct st_frame** frame_out) {
+  struct st_frame* frame = NULL;
+  int ret;
+
+  while (1) {
+    ret = mtl_st20p_rx_next_frame(ctx, s, &frame);
+    if (ret < 0) return ret;
+    if (!s->interlaced || (frame->second_field == second_field)) break;
+    st20p_rx_put_frame(s->rx_handle, frame);
+  }
+
+  *frame_out = frame;
+  return 0;
 }
 
 static int mtl_st20p_read_packet(AVFormatContext* ctx, AVPacket* pkt) {
@@ -304,15 +330,8 @@ static int mtl_st20p_read_packet(AVFormatContext* ctx, AVPacket* pkt) {
 
   dbg("%s(%d), start\n", __func__, s->idx);
 
-  frame = mtl_st20p_rx_next_frame(ctx, s);
-  if (!frame) return AVERROR(EIO);
-
-  /* a packet always starts on a first field, drop fields until the parity matches */
-  while (s->interlaced && frame->second_field) {
-    st20p_rx_put_frame(s->rx_handle, frame);
-    frame = mtl_st20p_rx_next_frame(ctx, s);
-    if (!frame) return AVERROR(EIO);
-  }
+  ret = mtl_st20p_rx_wait_field(ctx, s, false, &frame);
+  if (ret < 0) return ret;
 
   ret = av_new_packet(pkt, ctx->packet_size);
   if (ret != 0) {
@@ -324,10 +343,10 @@ static int mtl_st20p_read_packet(AVFormatContext* ctx, AVPacket* pkt) {
   if (s->interlaced) {
     mtl_interlaced_field_to_frame(frame, pkt->data);
     st20p_rx_put_frame(s->rx_handle, frame);
-    frame = mtl_st20p_rx_next_frame(ctx, s);
-    if (!frame) {
+    ret = mtl_st20p_rx_wait_field(ctx, s, true, &frame);
+    if (ret < 0) {
       av_packet_unref(pkt);
-      return AVERROR(EIO);
+      return ret;
     }
     mtl_interlaced_field_to_frame(frame, pkt->data);
   } else {
