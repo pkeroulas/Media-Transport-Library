@@ -154,6 +154,7 @@ class FFmpeg(Application):
         extra_udp_ports: tuple = (),
         ptp_enable: bool = False,
         pacing_way=None,
+        interlaced: bool = False,
     ) -> str:
         """Build an FFmpeg → mtl_st20p TX command line.
 
@@ -162,7 +163,8 @@ class FFmpeg(Application):
         ``framerate`` is a pXX label (or its bare integer); it is converted to
         the exact rate before being handed to FFmpeg — see the ``-re`` note
         below. ``filter_v`` is the full ``-filter:v <chain>`` token (empty by
-        default). ``ptp_enable`` is independent from ``pacing_way``.
+        default). ``ptp_enable`` is independent from ``pacing_way``. ``interlaced``
+        transports each frame as two fields; ``framerate`` stays the frame rate.
         """
         # ``-framerate`` on the rawvideo demuxer is a real rate, not a SMPTE
         # label, and combined with ``-re`` below it becomes a hard cap on the
@@ -183,6 +185,8 @@ class FFmpeg(Application):
             ptp_token += "-ptp_enable 1 "
         if pacing_way:
             ptp_token += f"-pacing_way {pacing_way} "
+        if interlaced:
+            ptp_token += "-interlaced 1 "
         # ``-re`` throttles the rawvideo reader to the source framerate. Without
         # it FFmpeg drains the (ramdisk) file as fast as it can and hands frames
         # to st20p_tx_put_frame() faster than realtime; MTL then transmits ahead
@@ -292,6 +296,16 @@ class FFmpeg(Application):
         else:
             pix_fmt = "yuv422p10le"
 
+        # An interlaced test's rate is the field rate; FFmpeg and the mtl_st20p
+        # demuxer take the frame rate, half of it. MTL's rate windows need the exact
+        # rate, so the demuxer gets the exact frame rate to double.
+        interlaced = bool(self.params.get("interlaced"))
+        rx_fps = fps
+        if interlaced:
+            fps = fps // 2
+            rx_fps = media_files.pformat_to_exact_fps(fps)
+        interlaced_token = "-interlaced 1 " if interlaced else ""
+
         # Geometry and rate the command was actually built with, for validate_results().
         self._rx_frame_spec = (video_size, pix_fmt, fps)
 
@@ -311,8 +325,8 @@ class FFmpeg(Application):
                 f"{FFMPEG_EXE} -p_port {nic_port_list[1]} "
                 f"-p_sip {ip_pools.rx[0]} {self._rx_dma()}"
                 f"-p_rx_ip {ip_pools.rx_multicast[0]} -udp_port 20000 "
-                f"-payload_type 112 -fps {fps} -pix_fmt {pix_fmt} "
-                f"-video_size {video_size} -init_retry 20 "
+                f"-payload_type 112 -fps {rx_fps} -pix_fmt {pix_fmt} "
+                f"-video_size {video_size} -init_retry 20 {interlaced_token}"
                 f"-f mtl_st20p -i k "
                 f"{rx_f_flag} {fs_flag}{{out0}} -y"
             )
@@ -327,14 +341,14 @@ class FFmpeg(Application):
                 f"{FFMPEG_EXE} -p_sip {ip_pools.rx[0]} {self._rx_dma()}"
                 f"-p_port {nic_port_list[1]} "
                 f"-p_rx_ip {ip_pools.rx_multicast[0]} -udp_port 20000 "
-                f"-payload_type 112 -fps {fps} -pix_fmt {pix_fmt} "
-                f"-video_size {video_size} -init_retry 20 "
+                f"-payload_type 112 -fps {rx_fps} -pix_fmt {pix_fmt} "
+                f"-video_size {video_size} -init_retry 20 {interlaced_token}"
                 f"-f mtl_st20p -i 1 "
                 f"-p_sip {ip_pools.rx[0]} {self._rx_dma()}"
                 f"-p_port {nic_port_list[1]} "
                 f"-p_rx_ip {ip_pools.rx_multicast[0]} -udp_port 20002 "
-                f"-payload_type 112 -fps {fps} -pix_fmt {pix_fmt} "
-                f"-video_size {video_size} -init_retry 20 "
+                f"-payload_type 112 -fps {rx_fps} -pix_fmt {pix_fmt} "
+                f"-video_size {video_size} -init_retry 20 {interlaced_token}"
                 f"-f mtl_st20p -i 2 "
                 f"-map 0:0 {rx_f_flag} {fs_flag}{{out0}} -y "
                 f"-map 1:0 {rx_f_flag} {fs_flag}{{out1}} -y"
@@ -365,6 +379,7 @@ class FFmpeg(Application):
                     extra_udp_ports=(20002,) if multiple else (),
                     ptp_enable=self.params.get("enable_ptp", False),
                     pacing_way=self.params.get("pacing_way"),
+                    interlaced=interlaced,
                 )
             ]
         else:

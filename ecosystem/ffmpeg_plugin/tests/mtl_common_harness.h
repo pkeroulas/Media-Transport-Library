@@ -54,6 +54,8 @@ struct StTxSessionPortArgs;
 struct st_rx_port;
 struct st_tx_port;
 
+int64_t av_rescale(int64_t a, int64_t b, int64_t c);
+
 int ut_ffmpeg_clock_gettime(clockid_t clock_id, struct timespec* ts);
 void ut_ffmpeg_reset(void);
 mtl_handle ut_ffmpeg_get(const struct StDevArgs* args, int* idx);
@@ -65,6 +67,11 @@ int ut_ffmpeg_parse_tx_port(const struct StDevArgs* dev_args,
                             const struct StTxSessionPortArgs* args,
                             struct st_tx_port* port);
 int ut_ffmpeg_parse_st22_quality(const char* value, enum st22_quality_mode* quality);
+void ut_ffmpeg_interlaced_field_to_frame(struct st_frame* field, uint8_t* frame);
+void ut_ffmpeg_interlaced_frame_to_field(const uint8_t* frame, struct st_frame* field);
+bool ut_ffmpeg_interlaced_fmt_supported(enum st_frame_fmt fmt);
+bool ut_ffmpeg_interlaced_is_pair(const struct st_frame* first,
+                                  const struct st_frame* next, AVRational framerate);
 void ut_ffmpeg_block_first_init(void);
 bool ut_ffmpeg_wait_for_init_calls(int count);
 bool ut_ffmpeg_wait_for_lifecycle_lock_calls(int count);

@@ -89,6 +89,18 @@ int mtl_uninit(mtl_handle handle) {
   return 0;
 }
 
+int64_t av_rescale(int64_t a, int64_t b, int64_t c) {
+  return (a * b + c / 2) / c;
+}
+
+uint8_t st_frame_fmt_planes(enum st_frame_fmt fmt) {
+  return fmt == ST_FRAME_FMT_YUV422PLANAR8 ? 3 : 1;
+}
+
+void* mtl_memcpy(void* dest, const void* src, size_t n) {
+  return memcpy(dest, src, n);
+}
+
 enum mtl_pmd_type mtl_pmd_by_port_name(const char* port) {
   (void)port;
   return MTL_PMD_DPDK_USER;
@@ -135,6 +147,23 @@ int ut_ffmpeg_parse_tx_port(const struct StDevArgs* dev_args,
 
 int ut_ffmpeg_parse_st22_quality(const char* value, enum st22_quality_mode* quality) {
   return mtl_parse_st22_quality(NULL, value, quality);
+}
+
+void ut_ffmpeg_interlaced_field_to_frame(struct st_frame* field, uint8_t* frame) {
+  mtl_interlaced_field_to_frame(field, frame);
+}
+
+void ut_ffmpeg_interlaced_frame_to_field(const uint8_t* frame, struct st_frame* field) {
+  mtl_interlaced_frame_to_field(frame, field);
+}
+
+bool ut_ffmpeg_interlaced_fmt_supported(enum st_frame_fmt fmt) {
+  return mtl_interlaced_fmt_supported(fmt);
+}
+
+bool ut_ffmpeg_interlaced_is_pair(const struct st_frame* first,
+                                  const struct st_frame* next, AVRational framerate) {
+  return mtl_interlaced_is_pair(first, next, framerate);
 }
 
 void ut_ffmpeg_block_first_init(void) {

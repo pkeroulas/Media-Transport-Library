@@ -1101,3 +1101,144 @@ TEST_F(FfmpegMtlCommonTest, TxSessionSendsOnBothSelectedPorts) {
   EXPECT_STREQ(port.port[MTL_SESSION_PORT_P], "0000:03:00.0");
   EXPECT_STREQ(port.port[MTL_SESSION_PORT_R], "0000:01:00.0");
 }
+
+class FfmpegMtlInterlacedTest : public testing::Test {
+ protected:
+  static constexpr uint32_t kHeight = 4;
+  static constexpr size_t kLinesize = 4;
+
+  void InitField(st_frame* field, uint8_t* data, enum st_frame_fmt fmt, bool second) {
+    *field = {};
+    field->fmt = fmt;
+    field->interlaced = true;
+    field->second_field = second;
+    field->height = kHeight;
+    field->linesize[0] = kLinesize;
+    field->linesize[1] = kLinesize / 2;
+    field->linesize[2] = kLinesize / 2;
+    size_t offset = 0;
+    for (uint8_t plane = 0; plane < st_frame_fmt_planes(fmt); plane++) {
+      field->addr[plane] = data + offset;
+      offset += field->linesize[plane] * kHeight / 2;
+    }
+  }
+};
+
+TEST_F(FfmpegMtlInterlacedTest, FieldsWeaveLineByLine) {
+  uint8_t first_data[kLinesize * kHeight / 2] = {1, 1, 1, 1, 2, 2, 2, 2};
+  uint8_t second_data[kLinesize * kHeight / 2] = {3, 3, 3, 3, 4, 4, 4, 4};
+  uint8_t frame[kLinesize * kHeight] = {};
+  st_frame first, second;
+  InitField(&first, first_data, ST_FRAME_FMT_V210, false);
+  InitField(&second, second_data, ST_FRAME_FMT_V210, true);
+
+  ut_ffmpeg_interlaced_field_to_frame(&first, frame);
+  ut_ffmpeg_interlaced_field_to_frame(&second, frame);
+
+  const uint8_t expected[kLinesize * kHeight] = {1, 1, 1, 1, 3, 3, 3, 3,
+                                                 2, 2, 2, 2, 4, 4, 4, 4};
+  EXPECT_EQ(0, memcmp(frame, expected, sizeof(frame)));
+}
+
+TEST_F(FfmpegMtlInterlacedTest, PlanarFieldsWeaveEachPlaneAtItsOffset) {
+  /* woven plane sizes: Y 16, U 8, V 8 */
+  uint8_t first_data[16] = {10, 10, 10, 10, 11, 11, 11, 11,
+                            20, 20, 21, 21, 30, 30, 31, 31};
+  uint8_t frame[32];
+  st_frame first;
+  memset(frame, 0xee, sizeof(frame));
+  InitField(&first, first_data, ST_FRAME_FMT_YUV422PLANAR8, false);
+
+  ut_ffmpeg_interlaced_field_to_frame(&first, frame);
+
+  const uint8_t y_row0[4] = {10, 10, 10, 10};
+  const uint8_t y_row2[4] = {11, 11, 11, 11};
+  EXPECT_EQ(0, memcmp(frame, y_row0, 4));
+  EXPECT_EQ(0, memcmp(frame + 8, y_row2, 4));
+  EXPECT_EQ(0xee, frame[4]);
+  EXPECT_EQ(20, frame[16]);
+  EXPECT_EQ(21, frame[20]);
+  EXPECT_EQ(0xee, frame[18]);
+  EXPECT_EQ(30, frame[24]);
+  EXPECT_EQ(31, frame[28]);
+}
+
+TEST_F(FfmpegMtlInterlacedTest, FrameSplitsIntoTheSelectedField) {
+  const uint8_t frame[kLinesize * kHeight] = {1, 1, 1, 1, 3, 3, 3, 3,
+                                              2, 2, 2, 2, 4, 4, 4, 4};
+  uint8_t first_data[kLinesize * kHeight / 2] = {};
+  uint8_t second_data[kLinesize * kHeight / 2] = {};
+  st_frame first, second;
+  InitField(&first, first_data, ST_FRAME_FMT_V210, false);
+  InitField(&second, second_data, ST_FRAME_FMT_V210, true);
+
+  ut_ffmpeg_interlaced_frame_to_field(frame, &first);
+  ut_ffmpeg_interlaced_frame_to_field(frame, &second);
+
+  const uint8_t expected_first[] = {1, 1, 1, 1, 2, 2, 2, 2};
+  const uint8_t expected_second[] = {3, 3, 3, 3, 4, 4, 4, 4};
+  EXPECT_EQ(0, memcmp(first_data, expected_first, sizeof(first_data)));
+  EXPECT_EQ(0, memcmp(second_data, expected_second, sizeof(second_data)));
+}
+
+TEST_F(FfmpegMtlInterlacedTest, Subsampled420FormatsAreNotSupported) {
+  EXPECT_FALSE(ut_ffmpeg_interlaced_fmt_supported(ST_FRAME_FMT_YUV420CUSTOM8));
+  EXPECT_FALSE(ut_ffmpeg_interlaced_fmt_supported(ST_FRAME_FMT_YUV420PLANAR8));
+  EXPECT_TRUE(ut_ffmpeg_interlaced_fmt_supported(ST_FRAME_FMT_YUV422PLANAR10LE));
+  EXPECT_TRUE(ut_ffmpeg_interlaced_fmt_supported(ST_FRAME_FMT_V210));
+}
+
+class FfmpegMtlInterlacedPairTest : public testing::Test {
+ protected:
+  /* 25 frames/s: one frame is 3600 ticks of the 90 kHz clock */
+  static constexpr AVRational kFramerate = {25, 1};
+
+  static st_frame Field(bool second, uint32_t rtp_timestamp) {
+    st_frame field = {};
+    field.second_field = second;
+    field.rtp_timestamp = rtp_timestamp;
+    return field;
+  }
+};
+
+TEST_F(FfmpegMtlInterlacedPairTest, SecondFieldOneFieldPeriodLaterPairs) {
+  st_frame first = Field(false, 1000);
+  st_frame next = Field(true, 1000 + 1800);
+
+  EXPECT_TRUE(ut_ffmpeg_interlaced_is_pair(&first, &next, kFramerate));
+}
+
+TEST_F(FfmpegMtlInterlacedPairTest, SecondFieldOneFramePeriodLaterDoesNotPair) {
+  st_frame first = Field(false, 1000);
+  st_frame next = Field(true, 1000 + 3600);
+
+  EXPECT_FALSE(ut_ffmpeg_interlaced_is_pair(&first, &next, kFramerate));
+}
+
+TEST_F(FfmpegMtlInterlacedPairTest, FieldBeforeTheFirstDoesNotPair) {
+  st_frame first = Field(false, 1000);
+  st_frame next = Field(true, 999);
+
+  EXPECT_FALSE(ut_ffmpeg_interlaced_is_pair(&first, &next, kFramerate));
+}
+
+TEST_F(FfmpegMtlInterlacedPairTest, FirstFieldNeverCompletesAPair) {
+  st_frame first = Field(false, 1000);
+  st_frame next = Field(false, 1000 + 1800);
+
+  EXPECT_FALSE(ut_ffmpeg_interlaced_is_pair(&first, &next, kFramerate));
+}
+
+TEST_F(FfmpegMtlInterlacedPairTest, RtpTimestampWrapKeepsThePair) {
+  st_frame first = Field(false, UINT32_MAX - 100);
+  st_frame next = Field(true, 1699);
+
+  EXPECT_TRUE(ut_ffmpeg_interlaced_is_pair(&first, &next, kFramerate));
+}
+
+TEST_F(FfmpegMtlInterlacedPairTest, InvalidFramerateDoesNotPair) {
+  st_frame first = Field(false, 1000);
+  st_frame next = Field(true, 1000);
+
+  EXPECT_FALSE(ut_ffmpeg_interlaced_is_pair(&first, &next, AVRational{0, 1}));
+}

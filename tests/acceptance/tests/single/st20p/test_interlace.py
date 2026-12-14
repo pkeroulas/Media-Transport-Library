@@ -13,10 +13,7 @@ pytestmark = pytest.mark.verified
     "application",
     [
         "rxtxapp",
-        pytest.param(
-            "ffmpeg",
-            marks=pytest.mark.skip(reason="FFmpeg does not support interlaced mode"),
-        ),
+        "ffmpeg",
         pytest.param(
             "gstreamer",
             marks=pytest.mark.skip(
