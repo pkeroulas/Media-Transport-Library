@@ -461,3 +461,5 @@ int mtl_parse_st22_quality(AVFormatContext* ctx, const char* value,
 void mtl_interlaced_field_to_frame(struct st_frame* field, uint8_t* frame);
 void mtl_interlaced_frame_to_field(const uint8_t* frame, struct st_frame* field);
 bool mtl_interlaced_fmt_supported(enum st_frame_fmt fmt);
+bool mtl_interlaced_is_pair(const struct st_frame* first, const struct st_frame* next,
+                            AVRational framerate);

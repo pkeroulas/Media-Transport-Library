@@ -457,6 +457,17 @@ void mtl_interlaced_frame_to_field(const uint8_t* frame, struct st_frame* field)
   mtl_interlaced_copy(field, (uint8_t*)frame, false);
 }
 
+/* RTP media clock ticks per second for video, ST2110-10 */
+#define MTL_VIDEO_RTP_CLOCK_HZ 90000
+
+bool mtl_interlaced_is_pair(const struct st_frame* first, const struct st_frame* next,
+                            AVRational framerate) {
+  if (!next->second_field || first->second_field) return false;
+  if (framerate.num <= 0 || framerate.den <= 0) return false;
+  uint32_t frame_ticks = av_rescale(MTL_VIDEO_RTP_CLOCK_HZ, framerate.den, framerate.num);
+  return (uint32_t)(next->rtp_timestamp - first->rtp_timestamp) < frame_ticks;
+}
+
 bool mtl_interlaced_fmt_supported(enum st_frame_fmt fmt) {
   /* 420 sampling packs two picture lines into one MTL line, so a single field is not
    * line addressable */

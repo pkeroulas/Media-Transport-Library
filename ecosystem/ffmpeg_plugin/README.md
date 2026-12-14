@@ -212,11 +212,20 @@ formats. The same `-pix_fmt` must be used on TX and RX.
 Add `-interlaced 1` to either the `mtl_st20p` demuxer or muxer to transport interlaced
 video. Each ST 2110-20 frame then carries a single field, while FFmpeg keeps working on
 full-height frames whose lines alternate between the first and second field. `-video_size`
-and `-fps` always describe the full frame, not the field, so the wire field rate is twice
-the configured `-fps`. The frame height must be even, and `yuv420p` is not supported
+and the frame rate always describe the full frame, not the field, so the wire field rate is
+twice the frame rate. The frame height must be even, and `yuv420p` is not supported
 because its sampling is not line addressable per field.
 
-RX:
+The RX frame rate is the `-fps` option. The TX has no `-fps` option: its rate is the
+`-framerate` of the input, or the output of a `-filter:v fps=` filter.
+
+TX, 25 frames per second (50 fields per second on the wire):
+
+```bash
+ffmpeg -stream_loop -1 -video_size 1920x1080 -f rawvideo -pix_fmt yuv422p10le -framerate 25 -i yuv422p10le_1080i.yuv -p_port 0000:af:01.1 -p_sip 192.168.96.3 -p_tx_ip 239.168.85.20 -udp_port 20000 -payload_type 96 -interlaced 1 -f mtl_st20p -
+```
+
+RX of that stream, on another port with its own source IP:
 
 ```bash
 ffmpeg -p_port 0000:af:01.0 -p_sip 192.168.96.2 -p_rx_ip 239.168.85.20 -udp_port 20000 -payload_type 96 -fps 25 -interlaced 1 -pix_fmt yuv422p10le -video_size 1920x1080 -f mtl_st20p -i "k" -f rawvideo /dev/null -y

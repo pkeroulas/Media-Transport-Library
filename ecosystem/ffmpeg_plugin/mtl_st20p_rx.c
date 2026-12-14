@@ -46,6 +46,7 @@ typedef struct MtlSt20pDemuxerContext {
 
   int64_t frame_counter;
   int field_size;
+  struct st_frame* pending_field;
 
 #ifdef MTL_GPU_DIRECT_ENABLED
   bool gpu_direct_enabled;
@@ -61,6 +62,8 @@ static int mtl_st20p_read_close(AVFormatContext* ctx) {
   dbg("%s(%d), start\n", __func__, s->idx);
   // Destroy rx session
   if (s->rx_handle) {
+    if (s->pending_field) st20p_rx_put_frame(s->rx_handle, s->pending_field);
+    s->pending_field = NULL;
     st20p_rx_free(s->rx_handle);
     s->rx_handle = NULL;
     dbg(ctx, "%s(%d), st20p_rx_free succ\n", __func__, s->idx);
@@ -116,7 +119,9 @@ static int mtl_st20p_read_header(AVFormatContext* ctx) {
     err(ctx, "%s, interlaced needs an even height, got %d\n", __func__, s->height);
     return AVERROR(EINVAL);
   }
-  ops_rx.fps = framerate_to_st_fps(s->framerate);
+  /* MTL's st20p fps is fields per second, -fps counts woven frames per second */
+  ops_rx.fps = framerate_to_st_fps(
+      s->interlaced ? av_mul_q(s->framerate, (AVRational){2, 1}) : s->framerate);
   if (ops_rx.fps == ST_FPS_MAX) {
     err(ctx, "%s, frame rate %0.2f is not supported\n", __func__, av_q2d(s->framerate));
     return AVERROR(EINVAL);
@@ -307,19 +312,56 @@ static int mtl_st20p_rx_next_frame(AVFormatContext* ctx, MtlSt20pDemuxerContext*
   return 0;
 }
 
-static int mtl_st20p_rx_wait_field(AVFormatContext* ctx, MtlSt20pDemuxerContext* s,
-                                   bool second_field, struct st_frame** frame_out) {
-  struct st_frame* frame = NULL;
+static int mtl_st20p_rx_first_field(AVFormatContext* ctx, MtlSt20pDemuxerContext* s,
+                                    struct st_frame** frame_out) {
+  struct st_frame* frame = s->pending_field;
   int ret;
 
-  while (1) {
+  s->pending_field = NULL;
+  while (!frame || (s->interlaced && frame->second_field)) {
+    if (frame) st20p_rx_put_frame(s->rx_handle, frame);
     ret = mtl_st20p_rx_next_frame(ctx, s, &frame);
     if (ret < 0) return ret;
-    if (!s->interlaced || (frame->second_field == second_field)) break;
-    st20p_rx_put_frame(s->rx_handle, frame);
+  }
+  *frame_out = frame;
+  return 0;
+}
+
+static int mtl_st20p_read_interlaced(AVFormatContext* ctx, MtlSt20pDemuxerContext* s,
+                                     AVPacket* pkt) {
+  struct st_frame *first, *next;
+  bool paired;
+  int ret;
+
+  ret = mtl_st20p_rx_first_field(ctx, s, &first);
+  if (ret < 0) return ret;
+  s->pending_field = first;
+
+  ret = mtl_st20p_rx_next_frame(ctx, s, &next);
+  if (ret < 0) return ret;
+  s->pending_field = NULL;
+
+  paired = mtl_interlaced_is_pair(first, next, s->framerate);
+  ret = av_new_packet(pkt, ctx->packet_size);
+  if (ret != 0) {
+    err(ctx, "%s(%d), av_new_packet failed with %d\n", __func__, s->idx, ret);
+    st20p_rx_put_frame(s->rx_handle, first);
+    st20p_rx_put_frame(s->rx_handle, next);
+    return ret;
   }
 
-  *frame_out = frame;
+  /* a missing field is black, not stale heap data */
+  if (!paired) memset(pkt->data, 0, ctx->packet_size);
+  mtl_interlaced_field_to_frame(first, pkt->data);
+  st20p_rx_put_frame(s->rx_handle, first);
+  if (paired) {
+    mtl_interlaced_field_to_frame(next, pkt->data);
+    st20p_rx_put_frame(s->rx_handle, next);
+  } else if (!next->second_field) {
+    s->pending_field = next;
+  } else {
+    st20p_rx_put_frame(s->rx_handle, next);
+  }
   return 0;
 }
 
@@ -330,30 +372,22 @@ static int mtl_st20p_read_packet(AVFormatContext* ctx, AVPacket* pkt) {
 
   dbg("%s(%d), start\n", __func__, s->idx);
 
-  ret = mtl_st20p_rx_wait_field(ctx, s, false, &frame);
-  if (ret < 0) return ret;
-
-  ret = av_new_packet(pkt, ctx->packet_size);
-  if (ret != 0) {
-    err(ctx, "%s(%d), av_new_packet failed with %d\n", __func__, s->idx, ret);
-    st20p_rx_put_frame(s->rx_handle, frame);
-    return ret;
-  }
-
   if (s->interlaced) {
-    mtl_interlaced_field_to_frame(frame, pkt->data);
-    st20p_rx_put_frame(s->rx_handle, frame);
-    ret = mtl_st20p_rx_wait_field(ctx, s, true, &frame);
-    if (ret < 0) {
-      av_packet_unref(pkt);
+    ret = mtl_st20p_read_interlaced(ctx, s, pkt);
+  } else {
+    ret = mtl_st20p_rx_next_frame(ctx, s, &frame);
+    if (ret < 0) return ret;
+    ret = av_new_packet(pkt, ctx->packet_size);
+    if (ret != 0) {
+      err(ctx, "%s(%d), av_new_packet failed with %d\n", __func__, s->idx, ret);
+      st20p_rx_put_frame(s->rx_handle, frame);
       return ret;
     }
-    mtl_interlaced_field_to_frame(frame, pkt->data);
-  } else {
     /* todo: zero copy with external frame mode */
     mtl_memcpy(pkt->data, frame->addr[0], ctx->packet_size);
+    st20p_rx_put_frame(s->rx_handle, frame);
   }
-  st20p_rx_put_frame(s->rx_handle, frame);
+  if (ret < 0) return ret;
 
   pkt->pts = pkt->dts = s->frame_counter++;
   dbg(ctx, "%s(%d), frame counter %" PRId64 "\n", __func__, s->idx, pkt->pts);
