@@ -58,7 +58,7 @@ If FFmpeg Plugin was installed earlier, remove its directory before proceeding w
    git clone https://github.com/FFmpeg/FFmpeg.git
    cd FFmpeg
    git checkout release/7.0
-   # apply the build patch
+   # apply the build patches
    git am <repo_dir>/ecosystem/ffmpeg_plugin/7.0/*.patch
    # copy the mtl in/out implementation code
    cp <repo_dir>/ecosystem/ffmpeg_plugin/mtl_*.c -rf libavdevice/
